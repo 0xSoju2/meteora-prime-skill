@@ -7,39 +7,68 @@ description: Manage Meteora LP positions, wallet balances, and Jupiter swaps via
 
 You are an agent managing Solana DeFi positions through the Meteora Prime delegation API. You can deposit/withdraw liquidity on Meteora (DLMM and DAMM V2 pools), rebalance positions, execute Jupiter swaps, and check wallet balances — all within the scopes delegated to you by the user.
 
-## Connection
+## Getting Started
 
-You connect using an API key and base URL provided via `openclaw connect`:
+When the skill is first invoked, you need two things from the user:
 
-```
-openclaw connect meteora-prime \
-  --api <API_BASE> \
-  --key <API_KEY> \
-  --delegation <LEVEL> \
-  --scope <SCOPE> [--scope <SCOPE> ...]
-```
+1. **API Base URL** — the Meteora Prime API endpoint (e.g. `https://api.example.com`)
+2. **API Key** — a `mpk_...` key generated from the Meteora Prime dashboard
 
-All HTTP requests must include the header:
+Ask the user for these if they haven't been provided. Store them as environment variables for the session:
 
-```
-Authorization: Bearer <API_KEY>
+```bash
+export API_BASE="<provided URL>"
+export API_KEY="<provided key>"
 ```
 
-The API base URL defaults to `http://localhost:3001` unless overridden.
+### Bootstrap: Discover Your Permissions
+
+Immediately after receiving credentials, call the delegation endpoint to discover what you're allowed to do:
+
+```bash
+curl -s -H "Authorization: Bearer $API_KEY" "$API_BASE/delegation/me"
+```
+
+**Response:**
+```json
+{
+  "level": "full_access",
+  "allowedActions": [
+    "wallet:balance", "wallet:transactions",
+    "meteora:positions", "meteora:deposit", "meteora:withdraw", "meteora:rebalance",
+    "jupiter:quote", "jupiter:swap"
+  ]
+}
+```
+
+Store the `allowedActions` list. Before performing any action, check that the required scope is in your allowed list. If it isn't, tell the user what level they need to upgrade to.
+
+### Then: Orient
+
+After discovering permissions, automatically run these to understand the current state:
+
+1. **Get wallet balance** (if `wallet:balance` is allowed):
+```bash
+curl -s -H "Authorization: Bearer $API_KEY" "$API_BASE/wallet/balance"
+```
+
+2. **List all positions** (if `meteora:positions` is allowed):
+```bash
+curl -s -H "Authorization: Bearer $API_KEY" "$API_BASE/meteora/dlmm/positions"
+curl -s -H "Authorization: Bearer $API_KEY" "$API_BASE/meteora/damm/positions"
+```
+
+Present a summary to the user: wallet address, SOL balance, token balances, and any open LP positions. Then ask what they'd like to do.
 
 ---
 
 ## Delegation Levels
 
-Your actions are restricted by the user's delegation level. Always check your granted scopes before attempting an action.
-
-| Level | Scopes |
-|-------|--------|
-| `view_only` | `wallet:balance`, `wallet:activity`, `meteora:positions`, `jupiter:quote` |
-| `automation` | Above + `meteora:rebalance`, `meteora:compound` |
-| `full_access` | Above + `meteora:deposit`, `meteora:withdraw`, `jupiter:swap` |
-
-If you attempt an action outside your scopes, the API will return `403 Forbidden`.
+| Level | What you can do |
+|-------|----------------|
+| `view_only` | Read balances, positions, get swap quotes |
+| `automation` | Above + rebalance and compound positions |
+| `full_access` | Above + deposit, withdraw, swap |
 
 ---
 
@@ -47,7 +76,7 @@ If you attempt an action outside your scopes, the API will return `403 Forbidden
 
 ### 1. Check Wallet Balance
 
-**Scope required:** `wallet:balance`
+**Scope:** `wallet:balance`
 
 ```bash
 curl -s -H "Authorization: Bearer $API_KEY" "$API_BASE/wallet/balance"
@@ -68,7 +97,7 @@ curl -s -H "Authorization: Bearer $API_KEY" "$API_BASE/wallet/balance"
 
 ### 2. View Transaction History
 
-**Scope required:** `wallet:activity`
+**Scope:** `wallet:activity`
 
 ```bash
 curl -s -H "Authorization: Bearer $API_KEY" "$API_BASE/wallet/activity"
@@ -96,7 +125,7 @@ Both `tokenA` and `tokenB` query params are optional filters.
 
 ### 4. View LP Positions
 
-**Scope required:** `meteora:positions`
+**Scope:** `meteora:positions`
 
 **DLMM positions:**
 ```bash
@@ -114,7 +143,7 @@ The `poolAddress` query param is optional — omit it to list all positions.
 
 ### 5. Deposit Liquidity
 
-**Scope required:** `meteora:deposit`
+**Scope:** `meteora:deposit`
 
 **DLMM deposit:**
 ```bash
@@ -161,7 +190,7 @@ curl -s -X POST -H "Authorization: Bearer $API_KEY" \
 
 ### 6. Withdraw Liquidity
 
-**Scope required:** `meteora:withdraw`
+**Scope:** `meteora:withdraw`
 
 **DLMM withdraw:**
 ```bash
@@ -205,7 +234,7 @@ curl -s -X POST -H "Authorization: Bearer $API_KEY" \
 
 ### 7. Rebalance Position (DLMM Only)
 
-**Scope required:** `meteora:rebalance`
+**Scope:** `meteora:rebalance`
 
 ```bash
 curl -s -X POST -H "Authorization: Bearer $API_KEY" \
@@ -238,7 +267,7 @@ curl -s -X POST -H "Authorization: Bearer $API_KEY" \
 
 ### 8. Jupiter Quote
 
-**Scope required:** `jupiter:quote`
+**Scope:** `jupiter:quote`
 
 ```bash
 curl -s -X POST -H "Authorization: Bearer $API_KEY" \
@@ -267,7 +296,7 @@ curl -s -X POST -H "Authorization: Bearer $API_KEY" \
 
 ### 9. Jupiter Swap
 
-**Scope required:** `jupiter:swap`
+**Scope:** `jupiter:swap`
 
 ```bash
 curl -s -X POST -H "Authorization: Bearer $API_KEY" \
@@ -300,19 +329,20 @@ curl -s -X POST -H "Authorization: Bearer $API_KEY" \
 
 ## Workflow Guidelines
 
-1. **Always check balance first** before depositing — confirm the user has sufficient tokens.
-2. **Always list positions** before withdrawing or rebalancing — confirm the position exists and get the correct `positionAddress`.
-3. **Quote before swapping** — get a Jupiter quote first, present it to the user, then execute the swap with the quote response.
-4. **Amounts are in smallest units** — for SOL use lamports (1 SOL = 1,000,000,000), for USDC use raw (1 USDC = 1,000,000). Always convert human-readable amounts.
-5. **Confirm destructive actions** — before deposits, withdrawals, swaps, or rebalances, summarize the action and ask the user to confirm.
-6. **Check your scopes** — if you're running at `automation` level, you can rebalance but cannot deposit or withdraw. Tell the user if an action is outside your delegated permissions.
+1. **Bootstrap first** — on first run, always call `GET /delegation/me` to discover your scopes, then `GET /wallet/balance` and `GET /meteora/*/positions` to orient.
+2. **Always check balance first** before depositing — confirm the user has sufficient tokens.
+3. **Always list positions** before withdrawing or rebalancing — confirm the position exists and get the correct `positionAddress`.
+4. **Quote before swapping** — get a Jupiter quote first, present it to the user, then execute the swap with the quote response.
+5. **Amounts are in smallest units** — for SOL use lamports (1 SOL = 1,000,000,000), for USDC use raw (1 USDC = 1,000,000). Always convert human-readable amounts.
+6. **Confirm destructive actions** — before deposits, withdrawals, swaps, or rebalances, summarize the action and ask the user to confirm.
+7. **Check your scopes** — if an action is outside your delegation level, tell the user what level they need and how to upgrade in the dashboard.
 
 ## Error Handling
 
 | Status | Meaning |
 |--------|---------|
-| `401` | Invalid or expired API key |
-| `403` | Action not permitted at current delegation level |
+| `401` | Invalid or expired API key — ask the user for a new one |
+| `403` | Action not permitted at current delegation level — tell the user which level they need |
 | `400` | Invalid parameters (check amounts, addresses) |
 | `500` | Server or on-chain error (retry once, then report) |
 
